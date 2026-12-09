@@ -1,0 +1,675 @@
+---
+title: "Ageing in Data: Out-of-Pocket Medical Spending in Later Life (RAND HRS, Wave 16)"
+subtitle: "AA037015 Data Analytics, Individual Assignment. DRAFT: contains student-writing placeholders"
+author: "Matric ID: MATRICID (placeholder; replace before submission)"
+date: "Rendered `r format(Sys.Date(), '%d %B %Y')`"
+output:
+  pdf_document:
+    latex_engine: pdflatex
+    highlight: null
+papersize: a4
+geometry: margin=1.5cm
+fontsize: 10pt
+header-includes:
+  - \makeatletter
+  - \renewcommand{\verbatim@font}{\ttfamily\scriptsize}
+  - \makeatother
+  - \setlength{\parskip}{3pt}
+---
+
+```{r setup}
+# All code is shown (echo = TRUE). Caching is off so every result is rebuilt from the raw file.
+# Before submitting: replace MATRICID in matric_id, in the author line and in the file names;
+# re-render and check that the page before "Appendix" is page 15 or earlier.
+knitr::opts_chunk$set(echo = TRUE, cache = FALSE, message = FALSE, warning = TRUE,
+                      fig.width = 7.2, fig.height = 2.35, fig.align = "center", comment = "")
+suppressPackageStartupMessages({
+  library(haven)    # read the Stata file and its tagged missing values
+  library(dplyr)    # data cleaning
+  library(ggplot2)  # plots
+  library(knitr)    # tables
+})
+options(knitr.table.format = "pipe")   # pipe tables let long cell text wrap in the PDF
+# The raw download, read in place and never modified. Relative paths only.
+dta_candidates <- c("randhrs1992_2022v2_STATA/randhrs1992_2022v2.dta", "randhrs1992_2022v2.dta",
+                    Sys.glob("*/randhrs1992_2022*.dta"), Sys.glob("randhrs1992_2022*.dta"))
+dta_path <- dta_candidates[file.exists(dta_candidates)][1]
+if (is.na(dta_path)) stop("Cannot find the RAND HRS .dta: put it in this folder or set dta_path.")
+matric_id <- "MATRICID"   # replace with your matric ID
+pct1 <- function(x) sprintf("%.1f%%", x)
+usd0 <- function(x) paste0("$", format(round(x), big.mark = ",", trim = TRUE))
+usd_signed <- function(x) paste0(ifelse(x < 0, "-", "+"), usd0(abs(x)))
+n0   <- function(x) format(x, big.mark = ",", trim = TRUE)
+md_table <- function(d, widths, caption) {   # Markdown table with chosen column widths
+  row_text <- function(r) paste0("| ", paste(r, collapse = " | "), " |")
+  cat(paste0("Table: ", caption), "", row_text(names(d)),
+      paste0("|", paste(strrep("-", widths), collapse = "|"), "|"), apply(d, 1, row_text), "",
+      sep = "\n")
+}
+period_note <- paste0("Out-of-pocket medical spending since the previous interview (or the last\n",
+                      "2 years for new interviewees); not annual. Nominal USD.")
+theme_set(theme_grey(base_size = 9))
+```
+
+# 1. Introduction and data access statement
+
+> **[STUDENT TO WRITE: Introduction, 3 to 5 sentences in your own words.]** Prompt: why does out-of-pocket medical spending matter as populations age, and why is the US HRS a useful comparison for Malaysia's ageing population?
+
+**Data access statement (about half a page; complete every field yourself).**
+
+| Field | Your entry |
+|---|---|
+| Study | [STUDENT TO COMPLETE] |
+| File name and version | [STUDENT TO COMPLETE; the file read by this code is shown below] |
+| Actual download date | [STUDENT TO COMPLETE from your own download record; the citation dates in References are release dates, not your download date] |
+| Required citation | [STUDENT TO CONFIRM; the codebook's required citations are listed under References] |
+| Terms accepted | [STUDENT TO COMPLETE in your own words] |
+| How I complied | [STUDENT TO COMPLETE: storage, no sharing, no upload of microdata, no re-identification] |
+
+> **[STUDENT TO INSERT: blurred screenshot of the approved account or download page.]**
+> To insert it, save the image beside this file and replace this line with `![Approved access](access_screenshot_blurred.png){width=60%}`.
+>
+> **[STUDENT CHECKLIST, delete before submitting]**
+>
+> 1. Is the HRS account registered in your own name, with your UM e-mail?
+> 2. What is your Spectrum data-access checkpoint status, and on what date?
+> 3. The brief names different checkpoint weeks (Weeks 3, 6 and 7). Confirm the deadline on Spectrum.
+
+```{r access-facts}
+# Facts the code can verify (they do not replace your statement): the file that is read here
+c(file = basename(dta_path), size_bytes = n0(file.size(dta_path)))
+```
+
+# 2. Research questions
+
+- **RQ1. Share with any spending by age group.** [STUDENT TO WRITE the question in your own words.]
+- **RQ2. Median spending among spenders by age group.** [STUDENT TO WRITE.]
+- **RQ3. Within each age group, share with any spending by ADL difficulty.** [STUDENT TO WRITE.]
+- **RQ4. Within each age group, median spending among spenders by ADL difficulty.** [STUDENT TO WRITE.]
+- **RQ5. Within each age group, mean spending including $0 by ADL difficulty (the Task E model).** [STUDENT TO WRITE.]
+
+# 3. Data cleaning
+
+**Technical notes.**
+
+- **Wave.** One wave (Wave 16, 2022) is used, so no wide-to-long reshape is needed. Brief Task C, item 3 does not apply.
+- **Weights.** Positive person-level weights (`r16wtresp > 0`) *define eligibility only*. The codebook (p. 93) says these weights "apply to those residing in the community, so are zero for those living in a nursing home". No summary or model below uses the weights: every respondent counts once, so all results are unweighted.
+
+```{r read-raw, results = "asis"}
+# 3.1 Read only the six original columns needed (the file has many thousands of columns)
+needed_vars <- c("hhidpn", "r16iwstat", "r16agey_b", "r16oopmd", "r16wtresp", "r16adl5a")
+raw <- read_dta(dta_path, col_select = all_of(needed_vars))
+stopifnot(identical(names(raw), needed_vars))
+why_used <- c(hhidpn = "unique ID: duplicate checks and train/validation overlap check",
+              r16iwstat = "selects people interviewed in Wave 16",
+              r16agey_b = "age 65+ restriction and the three age bands",
+              r16oopmd = "outcome: any spending and the amount among spenders",
+              r16wtresp = "eligibility only: positive weight = community resident",
+              r16adl5a = "health measure for the ADL comparison and the model")
+md_table(data.frame(variable = needed_vars,
+                    stata_label = vapply(raw, function(x) attr(x, "label"), ""),
+                    r_type = vapply(raw, function(x) class(x)[1], ""),
+                    reason_for_choice = unname(why_used[needed_vars])),
+         widths = c(12, 40, 14, 40),
+         caption = paste("Variables read from the .dta file:", n0(nrow(raw)), "rows"))
+```
+
+```{r tagged-missing}
+# 3.2 Inspect Stata missing codes BEFORE converting anything. haven keeps Stata's
+# extended missing values (.d, .m, .r, ...) as "tagged NA"; plain "." has no tag.
+meaning <- c("." = "Did not respond to this wave", ".d" = "Don't know", ".r" = "Refused",
+             ".x" = "Does not apply", ".q" = "Question not asked", ".j" = "Web interview, missing",
+             ".s" = "Skip pattern, typically proxy", ".m" = "Other missing")  # codebook p. 16
+tag_table <- bind_rows(lapply(needed_vars, function(v) {
+  x <- raw[[v]]
+  code <- ifelse(!is.na(x), "observed value", ifelse(is.na(na_tag(x)), ".", paste0(".", na_tag(x))))
+  as.data.frame(table(code = code), stringsAsFactors = FALSE) %>% mutate(variable = v, .before = 1)
+}))
+tag_table$codebook_meaning <- ifelse(tag_table$code == "observed value", "",
+                                     unname(meaning[as.character(tag_table$code)]))  # look up by name
+tag_table$codebook_meaning[is.na(tag_table$codebook_meaning)] <- "NOT IN CODEBOOK TABLE 2: CHECK"
+if (any(tag_table$code == "."))   # guard against a broken lookup (it once matched by position)
+  stopifnot(all(tag_table$codebook_meaning[tag_table$code == "."] == meaning[["."]]))
+kable(tag_table, row.names = FALSE, format.args = list(big.mark = ","),
+      caption = "Observed missing codes, before conversion (codebook Table 2, p. 16)")
+```
+
+```{r convert-and-ids}
+# 3.3 Drop value labels and turn every (tagged or untagged) missing value into plain NA.
+# Missing spending stays NA: it is never turned into 0. (Value codes of r16iwstat and
+# counts checked against the codebook: Appendix C.)
+clean <- raw %>%
+  mutate(across(everything(), ~ { v <- as.numeric(zap_labels(.x)); v[is.na(v)] <- NA_real_; v }))
+id_check <- c(missing_ids = sum(is.na(clean$hhidpn)),
+              duplicate_ids = sum(duplicated(clean$hhidpn)))
+stopifnot(all(id_check == 0))
+id_check
+```
+
+```{r samples}
+# 3.4 Derived variables. age_group is an UNORDERED factor with 65-74 first, so a model uses
+# 65-74 as the reference level (an ordered factor would give polynomial contrasts).
+add_age_group <- function(d) {
+  mutate(d, age_group = factor(case_when(r16agey_b < 75 ~ "65-74", r16agey_b < 85 ~ "75-84",
+                                         r16agey_b >= 85 ~ "85+"),
+                               levels = c("65-74", "75-84", "85+")))
+}
+# 3.5 Sample restrictions (the same rules as the earlier analysis scripts)
+interviewed <- filter(clean, r16iwstat == 1)
+aged_65plus <- filter(interviewed, !is.na(r16agey_b), r16agey_b >= 65) %>% add_age_group()
+weighted_ok <- filter(aged_65plus, is.finite(r16wtresp), r16wtresp > 0)
+eda_sample  <- filter(weighted_ok, is.finite(r16oopmd), r16oopmd >= 0) %>%
+  mutate(any_spending = as.integer(r16oopmd > 0))          # 1 = paid > $0, 0 = genuine $0
+adl_sample  <- filter(eda_sample, r16adl5a %in% 0:5) %>%       # valid ADL count 0-5 only
+  mutate(adl_difficulty = factor(ifelse(r16adl5a == 0, "No difficulty recorded",
+                                        "At least one difficulty"),
+                                 levels = c("No difficulty recorded", "At least one difficulty")))
+stopifnot(!anyNA(aged_65plus$age_group))
+flow <- data.frame(
+  step = c("All respondents in the RAND file", "Interviewed in Wave 16 (r16iwstat = 1)",
+           "Aged 65 or older (r16agey_b)", "Positive person-level weight (r16wtresp > 0)",
+           "Valid spending (r16oopmd >= 0): EDA sample",
+           "Valid ADL count (r16adl5a 0-5): ADL and model sample"),
+  respondents = c(nrow(clean), nrow(interviewed), nrow(aged_65plus), nrow(weighted_ok),
+                  nrow(eda_sample), nrow(adl_sample)))
+flow$excluded <- c(NA, -diff(flow$respondents))   # people removed at each step
+kable(flow, row.names = FALSE, format.args = list(big.mark = ","), caption = "Sample flow")
+```
+
+```{r reconcile}
+# 3.6 Reconcile every exclusion with its reason
+wt_missing <- sum(is.na(aged_65plus$r16wtresp)); wt_zero <- sum(aged_65plus$r16wtresp == 0, na.rm = TRUE)
+raw_65 <- filter(raw, r16iwstat == 1, !is.na(r16agey_b), r16agey_b >= 65)   # same rows, tags intact
+wt_tags <- table(na_tag(raw_65$r16wtresp[is.na(raw_65$r16wtresp)]))
+adl_missing <- sum(is.na(eda_sample$r16adl5a))
+adl_invalid <- sum(!is.na(eda_sample$r16adl5a) & !(eda_sample$r16adl5a %in% 0:5))
+stopifnot(nrow(interviewed) - nrow(aged_65plus) == sum(is.na(interviewed$r16agey_b) | interviewed$r16agey_b < 65),
+          nrow(aged_65plus) - nrow(weighted_ok) == wt_missing + wt_zero,
+          nrow(weighted_ok) - nrow(eda_sample) == sum(!is.finite(weighted_ok$r16oopmd) | weighted_ok$r16oopmd < 0),
+          nrow(eda_sample) - nrow(adl_sample) == adl_missing + adl_invalid)
+c(weight_missing = wt_missing, weight_missing_tagged_m = unname(wt_tags["m"]), weight_zero = wt_zero,
+  spending_invalid = nrow(weighted_ok) - nrow(eda_sample), adl_missing = adl_missing, adl_invalid = adl_invalid)
+```
+
+```{r cleaning-log}
+# 3.7 Cleaning log: each decision, its reason, and the number of respondents (or columns) affected
+log_tab <- data.frame(
+  decision = c(
+    "Read only the 6 needed columns (col_select)",
+    "Use Wave 16 (2022) only; no reshape",
+    "Record Stata missing codes, then convert to plain NA",
+    "Keep respondents interviewed in Wave 16 (r16iwstat = 1)",
+    "Keep ages 65+ (r16agey_b >= 65)",
+    "Drop missing (.m) person-level weights",
+    "Drop zero person-level weights",
+    "Weights used for eligibility only, never in calculations",
+    "Keep genuine $0 spending; never recode missing to $0",
+    "Treat negative or infinite spending as invalid",
+    "Keep all positive amounts, including very large ones",
+    "Age bands 65-74 / 75-84 / 85+, unordered, 65-74 first",
+    "ADL: 0 = no difficulty recorded, 1-5 = at least one",
+    "Missing ADL (.m) excluded from ADL and model samples only",
+    "Outcome any_spending: 1 if spending > $0, 0 if $0"),
+  reason = c(
+    "The file is large; the brief advises reading only needed columns",
+    "Research questions are about one recent cross-section",
+    "haven reads extended missing values as tagged NA (codebook p. 16)",
+    "Only respondents have Wave 16 age, spending and ADL data",
+    "The study population for the ageing questions",
+    ".m = other missing (p. 16); p. 93 says EGENX weights are .M; cause per case not shown",
+    "Zero for nursing-home residents and some others, e.g. not age-eligible (p. 93)",
+    "Descriptive, unweighted analysis of the analysed sample",
+    "Zero: no use or fully insured (codebook p. 22); missing is unknown (p. 16)",
+    "Spending cannot be below $0",
+    "No evidence that they are errors; the median limits their influence",
+    "Matches the earlier analysis; 65-74 is the model reference",
+    "Count is missing only if all five items are missing (codebook p. 1251)",
+    "They have valid spending, so they stay in the EDA sample",
+    "Prediction target for the logistic regression"),
+  affected = c(
+    n0(ncol(raw)), "-", n0(sum(vapply(raw, function(x) sum(is.na(x)), 0))),
+    n0(nrow(clean) - nrow(interviewed)), n0(nrow(interviewed) - nrow(aged_65plus)),
+    n0(wt_missing), n0(wt_zero), "-", n0(sum(eda_sample$r16oopmd == 0)),
+    n0(nrow(weighted_ok) - nrow(eda_sample)), n0(sum(eda_sample$r16oopmd > 0)),
+    paste(n0(table(eda_sample$age_group)), collapse = " / "),
+    paste(n0(table(adl_sample$adl_difficulty)), collapse = " / "),
+    n0(adl_missing), paste(n0(table(adl_sample$any_spending)), collapse = " / ")))
+kable(log_tab, row.names = FALSE, caption = "Cleaning log")
+```
+
+The "affected" counts in the cleaning log need a key:
+
+- The missing-code row counts all missing cells in the six columns, across the whole file.
+- The age-band, ADL-group and `any_spending` rows list counts per level, in level order (for `any_spending`, 0 / 1).
+- The "Missing ADL" row is a single count.
+
+# 4. Data dictionary
+
+```{r dictionary, results = "asis"}
+rng <- function(x) paste(n0(min(x, na.rm = TRUE)), "to", n0(max(x, na.rm = TRUE)))
+dict <- data.frame(
+  variable = c(needed_vars, "age_group", "any_spending", "adl_difficulty", "adl_status", "split"),
+  description = c("Respondent ID (household ID + person number)", "Wave 16 interview status",
+                  "Age in years at start of Wave 16 interview", paste("Out-of-pocket medical",
+                  "spending since previous interview (or last 2 years); nominal USD"),
+                  "Person-level analysis weight (eligibility only)",
+                  "Number of 5 ADLs with any difficulty", "Age band", "Paid anything out of pocket",
+                  "ADL difficulty group (ADL and model samples)",
+                  "ADL group including missing (missingness table only)",
+                  "Model training or validation set"),
+  original_source = c(needed_vars, "derived from r16agey_b", "derived from r16oopmd",
+                      "derived from r16adl5a", "derived from r16adl5a",
+                      "derived: set.seed(2026) random draw"),
+  type = c("numeric ID", "categorical", "numeric", "numeric (USD)", "numeric", "count",
+           "factor", "binary", "factor", "factor", "factor"),
+  coding = c("unique, no missing",
+             paste("0 = Inap.; 1 = Resp, alive; 4 = NR, alive; 5 = NR, died this wave;",
+                   "6 = NR, died previous wave; 7 = NR, dropped from sample (codebook p. 75)"),
+             paste(rng(interviewed$r16agey_b), "(respondents); . = no response"),
+             paste(rng(interviewed$r16oopmd), "(respondents); . = no response"),
+             paste0(rng(clean$r16wtresp), "; .m = other missing"),
+             paste0(rng(clean$r16adl5a), "; .m = other missing"),
+             "65-74 (reference), 75-84, 85+", "1 = more than $0; 0 = $0",
+             "No difficulty recorded (0, reference); At least one difficulty (1 to 5)",
+             "the two ADL groups plus ADL missing", "Training (80%); Validation (20%)"))
+md_table(dict, widths = c(14, 32, 16, 10, 34), caption = "Data dictionary (derived variables last)")
+```
+
+# 5. Exploratory data analysis and visualisation
+
+```{r univariate}
+# 5.1 Univariate summaries (EDA sample)
+spenders <- filter(eda_sample, r16oopmd > 0)
+kable(eda_sample %>% summarise(n = n(), min_age = min(r16agey_b), median_age = median(r16agey_b),
+                               mean_age = mean(r16agey_b), max_age = max(r16agey_b)),
+      digits = 1, format.args = list(big.mark = ","), caption = "Age in years (EDA sample)")
+spend_summary <- eda_sample %>% group_by(age_group) %>%
+  summarise(n = n(), pct_zero = 100 * mean(r16oopmd == 0),
+            p25 = quantile(r16oopmd[r16oopmd > 0], 0.25), median_spenders = median(r16oopmd[r16oopmd > 0]),
+            p75 = quantile(r16oopmd[r16oopmd > 0], 0.75), p90 = quantile(r16oopmd[r16oopmd > 0], 0.90),
+            mean_spenders = mean(r16oopmd[r16oopmd > 0]))
+kable(spend_summary, digits = 1, format.args = list(big.mark = ","),
+      caption = paste("Spending by age group, USD since the previous interview (or last 2 years);",
+                      "quantiles and mean among spenders"))
+kable(t(table(ADL_count = adl_sample$r16adl5a)), format.args = list(big.mark = ","),
+      caption = "Distribution of r16adl5a (number of ADLs with any difficulty), ADL sample")
+```
+
+```{r fig1}
+ggplot(spenders, aes(x = r16oopmd)) +
+  geom_histogram(bins = 40) +
+  scale_x_log10(labels = scales::dollar) +
+  labs(title = "Fig 1. Distribution of positive out-of-pocket spending (EDA sample, spenders)",
+       subtitle = period_note, x = "Spending, USD (log10 scale)", y = "Respondents")
+```
+
+> **[STUDENT TO WRITE, 2 to 3 sentences on Fig 1.]** Where are most amounts concentrated? What does the long right tail suggest about using the median rather than the mean? (See the spending table above.)
+
+```{r fig2}
+ggplot(spenders, aes(x = age_group, y = r16oopmd)) +
+  geom_boxplot() +
+  scale_y_log10(labels = scales::dollar) +
+  labs(title = "Fig 2. Spending among spenders by age group", subtitle = period_note,
+       x = "Age group", y = "USD (log10 scale)")
+```
+
+> **[STUDENT TO WRITE, 2 to 3 sentences on Fig 2.]** How do the medians and the spread compare across the three age groups, and how much do the boxes overlap?
+
+```{r age-summary}
+# 5.2 Spending by age group: the two measures
+measures <- function(d) summarise(d, analysis_n = n(), spender_n = sum(r16oopmd > 0),
+                                  pct_any = ifelse(analysis_n > 0, 100 * spender_n / analysis_n, NA),
+                                  median_spender = ifelse(spender_n > 0, median(r16oopmd[r16oopmd > 0]), NA))
+by_age <- eda_sample %>% group_by(age_group) %>% measures()
+kable(by_age, digits = 2, format.args = list(big.mark = ","),
+      caption = paste("Share with any spending and median among spenders (USD since the previous",
+                      "interview or last 2 years; not annual), by age group"))
+```
+
+```{r fig3}
+ggplot(by_age, aes(x = age_group, y = pct_any)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = pct1(pct_any)), vjust = -0.3, size = 3) +
+  coord_cartesian(ylim = c(0, 100)) +
+  labs(title = "Fig 3. Share with any out-of-pocket spending, by age group",
+       subtitle = "Any spending = more than $0 since the previous interview (or last 2 years); not annual",
+       x = "Age group", y = "Any spending (%)")
+```
+
+> **[STUDENT TO WRITE, 2 to 3 sentences on Fig 3.]** Which age group is most likely to pay anything? How large are the gaps in percentage points (see the age-group table)?
+
+```{r fig4}
+ggplot(by_age, aes(x = age_group, y = median_spender)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = usd0(median_spender)), vjust = -0.3, size = 3) +
+  scale_y_continuous(labels = scales::dollar, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Fig 4. Median out-of-pocket spending among spenders, by age group",
+       subtitle = period_note, x = "Age group", y = "Median (USD)")
+```
+
+> **[STUDENT TO WRITE, 2 to 3 sentences on Fig 4.]** Is the group most likely to pay (Fig 3) also the group whose spenders paid the most? Remember the amounts are not annual.
+
+```{r adl-summary}
+# 5.3 Spending by age group AND ADL difficulty (ADL sample)
+adl_prev <- adl_sample %>% group_by(age_group) %>%
+  summarise(valid_adl_n = n(), at_least_one_n = sum(adl_difficulty == "At least one difficulty"),
+            pct_at_least_one = 100 * at_least_one_n / valid_adl_n)
+by_age_adl <- adl_sample %>% group_by(age_group, adl_difficulty, .drop = FALSE) %>%
+  measures() %>% ungroup()
+adl_diff <- by_age_adl %>% group_by(age_group) %>%
+  summarise(pct_any_diff_pp = pct_any[adl_difficulty == "At least one difficulty"] -
+                              pct_any[adl_difficulty == "No difficulty recorded"],
+            median_diff_usd = median_spender[adl_difficulty == "At least one difficulty"] -
+                              median_spender[adl_difficulty == "No difficulty recorded"])
+kable(adl_prev, digits = 1, format.args = list(big.mark = ","),
+      caption = "How common ADL difficulty is, by age group (denominator: valid ADL data)")
+kable(by_age_adl, digits = 2, format.args = list(big.mark = ","),
+      caption = paste("The two spending measures for the six age-by-ADL subgroups (medians in USD",
+                      "since the previous interview or last 2 years; not annual)"))
+kable(adl_diff, digits = 2, format.args = list(big.mark = ","),
+      caption = paste("Within-age differences, 'At least one difficulty' minus 'No difficulty",
+                      "recorded' (percentage points; USD per reference period)"))
+adl_cols <- c("No difficulty recorded" = "#2a78d6", "At least one difficulty" = "#eb6834")
+```
+
+```{r fig5}
+ggplot(by_age_adl, aes(x = age_group, y = pct_any, fill = adl_difficulty)) +
+  geom_col(position = position_dodge(width = 0.9), width = 0.8) +
+  geom_text(aes(label = pct1(pct_any)), position = position_dodge(width = 0.9),
+            vjust = -0.3, size = 2.8) +
+  scale_fill_manual(values = adl_cols) + coord_cartesian(ylim = c(0, 100)) +
+  labs(title = "Fig 5. Share with any out-of-pocket spending, by age group and ADL difficulty",
+       subtitle = "Any spending = more than $0 since the previous interview (or last 2 years); not annual",
+       x = "Age group", y = "Any spending (%)", fill = "ADLs:") +
+  theme(legend.position = "top")
+```
+
+> **[STUDENT TO WRITE, 2 to 3 sentences on Fig 5.]** Within each age band, which ADL group is more likely to pay anything, and by how many percentage points (see the differences table)?
+
+```{r fig6}
+ggplot(by_age_adl, aes(x = age_group, y = median_spender, fill = adl_difficulty)) +
+  geom_col(position = position_dodge(width = 0.9), width = 0.8) +
+  geom_text(aes(label = usd0(median_spender)), position = position_dodge(width = 0.9),
+            vjust = -0.3, size = 2.8) +
+  scale_fill_manual(values = adl_cols) +
+  scale_y_continuous(labels = scales::dollar, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Fig 6. Median spending among spenders, by age group and ADL difficulty",
+       subtitle = period_note, x = "Age group", y = "Median (USD)", fill = "ADLs:") +
+  theme(legend.position = "top")
+```
+
+> **[STUDENT TO WRITE, 2 to 3 sentences on Fig 6.]** Does the ordering of the two ADL groups agree between Fig 5 and Fig 6? If not, who is counted in each measure?
+
+```{r adl-means}
+# 5.3b Mean spending INCLUDING $0 (the Task E outcome) for the six age-by-ADL groups (ADL sample)
+mean_tab <- adl_sample %>% group_by(age_group, adl_difficulty) %>%
+  summarise(respondents = n(), mean_spending_usd = mean(r16oopmd), .groups = "drop")
+kable(mean_tab, digits = 2, format.args = list(big.mark = ","),
+      caption = paste("Respondents and mean spending including $0 (USD since the previous interview",
+                      "or last 2 years; not annual), by age group and ADL difficulty"))
+```
+
+> **[STUDENT TO WRITE, 1 to 2 sentences on this table, for RQ5.]** Within each age group, which ADL group has the higher mean, and how does that compare with the medians among spenders in Fig 6?
+
+```{r missingness}
+# 5.4 Missingness: each denominator is the sample just BEFORE the step that excludes the value
+miss_by_age <- bind_rows(
+  aged_65plus %>% group_by(age_group) %>% summarise(denominator = n(), missing = sum(is.na(r16wtresp))) %>%
+    mutate(variable = "Weight r16wtresp (of interviewed 65+)"),
+  weighted_ok %>% group_by(age_group) %>% summarise(denominator = n(), missing = sum(is.na(r16oopmd))) %>%
+    mutate(variable = "Spending r16oopmd (of positive-weight 65+)"),
+  eda_sample %>% group_by(age_group) %>% summarise(denominator = n(), missing = sum(is.na(r16adl5a))) %>%
+    mutate(variable = "ADL r16adl5a (of EDA sample)")) %>%
+  mutate(pct_missing = 100 * missing / denominator,
+         variable = factor(variable, levels = unique(variable)))   # keep pipeline order in legend
+# Is missingness related to health? Weight status by ADL status among interviewed 65+
+by_health <- aged_65plus %>%
+  mutate(adl_status = case_when(is.na(r16adl5a) ~ "ADL missing", r16adl5a == 0 ~ "No difficulty recorded",
+                                TRUE ~ "At least one difficulty")) %>%
+  group_by(adl_status) %>%
+  summarise(n = n(), pct_weight_missing = 100 * mean(is.na(r16wtresp)),
+            pct_weight_zero = 100 * sum(r16wtresp == 0, na.rm = TRUE) / n())
+kable(by_health, digits = 1, format.args = list(big.mark = ","),
+      caption = "Weight missing or zero, by ADL status (interviewed, aged 65+)")
+```
+
+```{r fig7}
+ggplot(miss_by_age, aes(x = age_group, y = pct_missing, fill = variable)) +
+  geom_col(position = position_dodge(width = 0.9), width = 0.8) +
+  geom_text(aes(label = pct1(pct_missing)), position = position_dodge(width = 0.9),
+            vjust = -0.3, size = 2.6) +
+  scale_fill_manual(values = c("#2a78d6", "#eb6834", "#1baf7a")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Fig 7. Missing values by age group",
+       subtitle = "Denominator for each variable = the sample just before the step that excludes it",
+       x = "Age group", y = "Missing (%)", fill = NULL) +
+  theme(legend.position = "top")
+```
+
+> **[STUDENT TO WRITE, 2 to 3 sentences on Fig 7 and the weight table.]** How much is missing, and does it differ by age group or by ADL status (a health measure)? Which groups might be under-represented after the exclusions?
+
+# 6. Preliminary results: linear regression and held-out prediction error
+
+**Model design:**
+
+- **Outcome:** out-of-pocket medical spending in USD (`r16oopmd`), including genuine $0. It covers the period since the previous interview, or the last 2 years for new interviewees, so it is not annual (codebook p. 481).
+- **Predictors:** age group and ADL difficulty, both categorical and entered as dummy variables (Lecture 4, p. 38). The reference groups are 65–74 and no difficulty recorded.
+- **Method:** unweighted least squares on the training rows, with the same seed (2026) and 80/20 split code as before. Following the validation set approach (Lecture 6, slide 8), test error is estimated by the held-out mean squared error (MSE). MSE averages the squared prediction errors; RMSE is its square root, expressed in dollars, and is reported alongside it, with MAE as a secondary check. The baseline predicts the training-set mean, including $0, for every held-out respondent, and every metric uses the same held-out rows.
+
+> **[STUDENT TO CONFIRM in your own words]** whether anything was changed after you saw the held-out result, and how you describe replacing the earlier logistic model (its code and audits are kept in `logistic_cutoff_audit.R`, `logistic_split_sensitivity.R` and `outputs/`).
+
+```{r split}
+set.seed(2026)                      # fixed seed for the random split (same split code as before)
+model_data <- select(adl_sample, hhidpn, r16oopmd, age_group, adl_difficulty)
+train_rows <- sample(seq_len(nrow(model_data)), size = round(0.8 * nrow(model_data)))
+model_data$split <- ifelse(seq_len(nrow(model_data)) %in% train_rows, "Training", "Validation")
+train <- filter(model_data, split == "Training")
+valid <- filter(model_data, split == "Validation")          # the held-out set
+split_tab <- model_data %>% group_by(set = split) %>%
+  summarise(n = n(), paid_nothing = sum(r16oopmd == 0), mean_usd = mean(r16oopmd),
+            smallest_age_adl_group = min(table(age_group, adl_difficulty)))
+stopifnot(length(intersect(train$hhidpn, valid$hhidpn)) == 0,  # nobody is in both sets
+          all(split_tab$smallest_age_adl_group > 0))            # all 6 predictor groups in both sets
+kable(split_tab, digits = 2, format.args = list(big.mark = ","),
+      caption = "Split sizes, $0 counts and mean spending (USD, including $0)")
+c(model_rows = nrow(model_data), overlapping_ids = length(intersect(train$hhidpn, valid$hhidpn)))
+```
+
+```{r fit}
+fit_dollars <- lm(r16oopmd ~ age_group + adl_difficulty, data = train)   # training rows only
+coefs <- summary(fit_dollars)$coefficients
+ci <- confint(fit_dollars)                                        # 95% intervals (Lecture 4, p. 11)
+coef_tab <- data.frame(term = rownames(coefs), estimate_usd = coefs[, "Estimate"],
+                       std_error = coefs[, "Std. Error"], t = coefs[, "t value"],
+                       p_value = format.pval(coefs[, "Pr(>|t|)"], digits = 3, eps = 0.001),
+                       ci95_low = ci[, 1], ci95_high = ci[, 2])
+kable(coef_tab, digits = 2, row.names = FALSE, format.args = list(big.mark = ","),
+      caption = "Linear regression of spending (USD) fitted on the training set (unweighted)")
+cells <- expand.grid(age_group = levels(model_data$age_group),
+                     adl_difficulty = levels(model_data$adl_difficulty))
+cells$predicted_usd <- predict(fit_dollars, newdata = cells)
+cells <- left_join(cells, train %>% group_by(age_group, adl_difficulty) %>%
+                     summarise(n_train = n(), observed_mean_usd = mean(r16oopmd), .groups = "drop"),
+                   by = c("age_group", "adl_difficulty"))
+kable(cells, digits = 2, format.args = list(big.mark = ","),
+      caption = "Model prediction and observed training mean for each subgroup (USD, including $0)")
+adl_term <- "adl_difficultyAt least one difficulty"
+adl_est <- coef(fit_dollars)[[adl_term]]          # one common ADL gap for all three age groups
+```
+
+```{r validate}
+valid$pred_usd <- predict(fit_dollars, newdata = valid)    # unrounded predicted USD, held-out rows
+baseline_usd <- mean(train$r16oopmd)                        # training-set mean, including $0
+err_model <- valid$r16oopmd - valid$pred_usd                # both errors use the same rows
+err_base  <- valid$r16oopmd - baseline_usd
+mse_model <- mean((valid$r16oopmd - valid$pred_usd)^2)     # held-out MSE (Lecture 6, slide 8)
+mse_base  <- mean((valid$r16oopmd - baseline_usd)^2)
+rmse_model <- sqrt(mse_model)                               # RMSE: square root of MSE, in USD
+rmse_base  <- sqrt(mse_base)
+mae <- function(e) mean(abs(e))
+metrics <- data.frame(metric = c("MSE (USD squared)", "RMSE (USD)", "MAE (USD)"),
+                      model = c(mse_model, rmse_model, mae(err_model)),
+                      baseline = c(mse_base, rmse_base, mae(err_base)))
+metrics$model_minus_baseline <- metrics$model - metrics$baseline   # negative = model better
+top1_share <- function(e) {        # % of all squared error from the 1% largest squared errors
+  sq <- sort(e^2, decreasing = TRUE)
+  100 * sum(sq[seq_len(ceiling(0.01 * length(sq)))]) / sum(sq)
+}
+pred_checks <- c(non_finite = sum(!is.finite(valid$pred_usd)), negative = sum(valid$pred_usd < 0),
+                 top1pct_share_model = top1_share(err_model), top1pct_share_baseline = top1_share(err_base))
+beats_baseline <- mse_model < mse_base
+kable(metrics, digits = 2, format.args = list(big.mark = ","),
+      caption = paste("Held-out prediction error on the same rows: MSE first, then RMSE and MAE",
+                      "(model_minus_baseline = model minus baseline; negative = model better)"))
+round(pred_checks, 1)
+num2 <- function(x, sign = FALSE) paste0(ifelse(x < 0, "-", ifelse(sign, "+", "")),       # for the text
+                                         formatC(abs(x), format = "f", digits = 2, big.mark = ","))
+usd2 <- function(x, sign = FALSE) sub("^([-+]?)", "\\1$", num2(x, sign))
+pct_of <- function(diff, base) sprintf("%+.2f%%", 100 * diff / base)
+```
+
+**Technical output** (training rows: `r n0(nrow(train))`; held-out rows: `r n0(nrow(valid))`):
+
+- **ADL estimate:** after accounting for age group, the model's estimated difference for at least one ADL difficulty is `r usd2(adl_est, sign = TRUE)` (95% CI `r usd2(ci[adl_term, 1], sign = TRUE)` to `r usd2(ci[adl_term, 2], sign = TRUE)`), in USD since the previous interview (not annual).
+- **One common gap:** the model is additive, so it estimates the same ADL dollar gap in all three age groups; an interaction term would be needed to let it vary (Lecture 4, p. 40). The observed subgroup means can differ (table above), so the model does not estimate a separate ADL effect for each age band.
+- **Test error (held-out MSE):** `r num2(mse_model)` USD squared for the model and `r num2(mse_base)` for the baseline (model minus baseline: `r num2(mse_model - mse_base, sign = TRUE)`, or `r pct_of(mse_model - mse_base, mse_base)` of the baseline MSE).
+- **RMSE (square root of MSE, in dollars):** `r usd2(rmse_model)` for the model and `r usd2(rmse_base)` for the baseline (model minus baseline: `r usd2(rmse_model - rmse_base, sign = TRUE)`, or `r pct_of(rmse_model - rmse_base, rmse_base)` of the baseline RMSE). MAE was `r usd2(metrics$model[3])` and `r usd2(metrics$baseline[3])`. The model `r if (beats_baseline) "had a lower held-out MSE (and so a lower RMSE) than" else "**did not improve on**"` the mean baseline.
+- **Checks:** `r pred_checks[["non_finite"]]` non-finite and `r pred_checks[["negative"]]` negative predictions. The `r ceiling(0.01 * nrow(valid))` held-out respondents with the largest squared errors (1%) account for `r sprintf("%.1f%%", pred_checks[["top1pct_share_model"]])` of the model's total squared error (baseline: `r sprintf("%.1f%%", pred_checks[["top1pct_share_baseline"]])`)`r if (pred_checks[["top1pct_share_model"]] > 50) "; that is, more than half of the squared error that the MSE averages comes from 1% of the held-out respondents" else ""`. No observation was removed and no prediction was clipped. Classical standard errors and intervals assume constant error variance (Lecture 4, p. 48); Lecture 4 (pp. 50–51) also shows that an outlier can inflate the residual standard error used for intervals and p-values, and very large amounts could do the same here.
+
+> **[STUDENT TO WRITE, plain-language interpretation, 3 to 5 sentences.]** Answer two separate questions:
+>
+> - **Association:** in this sample, was daily-activity difficulty associated with higher or lower average out-of-pocket spending after accounting for age group? Use the ADL estimate and its interval, and remember that the model gives one common gap.
+> - **Prediction:** did age group and difficulty predict dollar spending for held-out respondents better than the training-mean baseline? Use the held-out MSE (and its square root, RMSE) and the note on large amounts, and say whether a gap of this size is large or small relative to the baseline.
+> - Describe amounts as spending since the previous interview (or the last 2 years), not per year, and avoid causal wording.
+
+\newpage
+
+# 7. Key findings (one page; write for a non-technical reader)
+
+> **[STUDENT TO WRITE all findings and implications in your own words.]** For each finding, use the verified number, then answer the question in one or two sentences. If you link a finding to policies that help older adults remain independent, present it as a reason for further research: this one-wave analysis does not show that education or policy reduces spending, and it does not measure national healthcare resource use or changes in other consumer spending.
+
+1. **Any spending by age (Fig 3).**
+   - **Verified number:** `r pct1(by_age$pct_any[1])` (65–74), `r pct1(by_age$pct_any[2])` (75–84), `r pct1(by_age$pct_any[3])` (85+).
+   - **Question:** what might it mean for health-financing policy that this share differs across the three age groups? Check the verified numbers first.
+   - **[FINDING + IMPLICATION]**
+2. **Median among spenders by age (Fig 4).**
+   - **Verified number:** `r usd0(by_age$median_spender[1])`, `r usd0(by_age$median_spender[2])`, `r usd0(by_age$median_spender[3])` since the previous interview.
+   - **Question:** what should a reader keep in mind when these amounts are compared with annual budgets?
+   - **[FINDING + IMPLICATION]**
+3. **ADL difficulty by age (ADL table).**
+   - **Verified number:** `r pct1(adl_prev$pct_at_least_one[1])`, `r pct1(adl_prev$pct_at_least_one[2])` and `r pct1(adl_prev$pct_at_least_one[3])` have at least one difficulty.
+   - **Question:** what could this mean for services that support daily living?
+   - **[FINDING + IMPLICATION]**
+4. **Within-age ADL comparison (Figs 5 and 6).**
+   - **Verified numbers:** the share paying anything differs by `r paste(sprintf("%+.1f", adl_diff$pct_any_diff_pp), collapse = ", ")` percentage points.
+   - The median among spenders differs by `r paste(usd_signed(adl_diff$median_diff_usd), collapse = ", ")`, in USD since the previous interview (not annual).
+   - Both differences are for 65–74, 75–84 and 85+, and are "difficulty" minus "none".
+   - **Question:** why might a programme need to consider both who pays and how much payers pay?
+   - **[FINDING + IMPLICATION]**
+5. **Task E: association and prediction (Section 6).**
+   - **Verified numbers:** after accounting for age group, the estimated ADL difference is `r usd2(adl_est, sign = TRUE)` (95% CI `r usd2(ci[adl_term, 1], sign = TRUE)` to `r usd2(ci[adl_term, 2], sign = TRUE)`), in USD since the previous interview (not annual). Held-out MSE: `r num2(mse_model)` (model) vs `r num2(mse_base)` (training-mean baseline), in USD squared; RMSE: `r usd2(rmse_model)` vs `r usd2(rmse_base)`.
+   - **Questions, answered separately:** in this sample, was ADL difficulty associated with higher or lower average spending after accounting for age group? Did the two predictors predict dollar spending better than the baseline?
+   - **[FINDING + IMPLICATION]**
+
+\newpage
+
+# 8. Limitations
+
+> **[STUDENT TO WRITE each limitation in your own words, 1 to 3 sentences each.]**
+
+- **Survey design and weights.**
+  - **Facts:** HRS oversamples some groups (codebook p. 13), and these results are unweighted. `r n0(wt_missing)` interviewed respondents aged 65+ have missing weights and `r n0(wt_zero)` have zero weights.
+  - **Prompt:** what can and cannot be said about the US population?
+- **Attrition of the oldest and sickest.**
+  - **Facts:** `r n0(sum(clean$r16iwstat %in% c(5, 6)))` people in the whole file, of all ages, have `r16iwstat` code 5 or 6 (died this wave, or died in a previous wave).
+  - **Facts:** zero weights are given to nursing-home residents and some other groups (codebook p. 93). The `r n0(wt_zero)` zero-weight cases cannot be split by reason with these six columns.
+  - **Prompt:** who might be missing from the 85+ results?
+- **Missing data.**
+  - **Facts:** see Fig 7 and the weight table; `r n0(adl_missing)` people are missing ADL data.
+  - **Prompt:** could the exclusions bias the comparisons?
+- **Measurement.**
+  - **Facts:** spending is partly imputed by RAND (codebook pp. 475, 481). It excludes the "other" category (p. 482) and is in nominal dollars.
+  - **Prompt:** how reliable are the amounts?
+- **Non-annual reference period.**
+  - **Facts:** the period is "since the last interview, or the last 2 years for new interviewees" (codebook p. 481).
+  - **Prompt:** why can these amounts not be read as yearly costs?
+- **Associations, not causes.**
+  - **Facts:** one wave (16) is used, and each respondent appears once.
+  - **Prompt:** what other factors could explain the differences?
+
+# References
+
+Health and Retirement Study, public use datasets. Produced by the University of Michigan with funding from the National Institute on Aging (NIA U01AG009740). Ann Arbor, MI, (July 2026).
+
+RAND HRS Longitudinal File 2022 (V2). Produced by the RAND HRS Team, with funding from the National Institute on Aging (NIA U01AG009740 and R01AG073289) and the Social Security Administration. Santa Monica, CA (October 2026).
+
+**[STUDENT NOTE]** These are the codebook's citation dates (codebook p. 3), not your download date.
+
+The codebook (p. 3) also asks for this sentence in the text: "The HRS (Health and Retirement Study) is sponsored by the National Institute on Aging (NIA U01AG009740) and is conducted by the University of Michigan." **[STUDENT TO ADD it to the Introduction in your report.]**
+
+**[STUDENT TO WRITE full references for the lecture notes and any other sources you use.]**
+
+\newpage
+
+# Appendix (not counted in the page limit)
+
+## A. Declaration of AI use
+
+> **[STUDENT TO WRITE: how you used generative AI tools (which tools, for what, e.g. code assistance, reproducibility checks, scaffolding), and confirm that the interpretation and writing are your own (brief Section 8).]**
+
+## B. Cross-check against earlier aggregate outputs (skipped if those files are absent)
+
+```{r crosscheck}
+# Compares this report's tables with earlier saved aggregate outputs, only if they exist.
+# A mismatch prints the differences so they can be investigated.
+compare_tables <- function(path, new, cols) {
+  if (!file.exists(path)) return(paste(path, "not found: comparison skipped"))
+  old <- read.csv(path)
+  res <- all.equal(as.data.frame(lapply(old[cols], as.numeric)),
+                   as.data.frame(lapply(as.data.frame(new)[cols], as.numeric)))
+  if (isTRUE(res)) paste(path, "matches") else c(paste(path, "DIFFERS:"), res)
+}
+compare_tables("outputs/check_sample_flow.csv",
+               data.frame(rows_remaining = flow$respondents[1:4]), "rows_remaining")
+compare_tables("outputs/summary_by_age_group.csv", by_age,
+               c("analysis_n", "spender_n", "pct_any", "median_spender"))
+compare_tables("outputs/adl_extension/adl_subgroup_summary.csv", by_age_adl,
+               c("analysis_n", "spender_n", "pct_any", "median_spender"))
+```
+
+## C. Codebook cross-checks (coding of r16iwstat; counts printed in the codebook)
+
+```{r codebook-checks}
+iw_labels <- attr(raw$r16iwstat, "labels")                     # Stata value labels (p. 75)
+iw <- as.data.frame(table(code = as.numeric(zap_labels(raw$r16iwstat))))
+iw$label <- names(iw_labels)[match(as.numeric(as.character(iw$code)), iw_labels)]
+kable(t(setNames(iw$Freq, iw$label)), format.args = list(big.mark = ","),
+      caption = "r16iwstat: observed codes and counts")
+codebook_check <- data.frame(
+  check = c("r16iwstat = 1 (p. 75)", "r16oopmd non-missing (p. 472)",
+            "r16wtresp non-missing (p. 91)", "r16adl5a non-missing (p. 1249)"),
+  codebook = c(15787, 15787, 13128, 15718),
+  this_file = c(sum(clean$r16iwstat == 1, na.rm = TRUE), sum(!is.na(clean$r16oopmd)),
+                sum(!is.na(clean$r16wtresp)), sum(!is.na(clean$r16adl5a))))
+codebook_check$match <- codebook_check$codebook == codebook_check$this_file
+if (!all(codebook_check$match)) warning("Counts differ from the V2 codebook: confirm the file version.")
+kable(codebook_check, row.names = FALSE, format.args = list(big.mark = ","))
+```
+
+## D. Submission variable list and software versions
+
+Rendering writes `<matric_id>_variables.csv` in the working folder, unless an identical file is already there.
+
+```{r variables}
+variables_used <- data.frame(study = "Health and Retirement Study (RAND HRS Longitudinal File 2022, V2)",
+                             file_name = basename(dta_path), variable_name = needed_vars)
+variables_file <- paste0(matric_id, "_variables.csv")
+already_same <- file.exists(variables_file) &&
+  identical(read.csv(variables_file, stringsAsFactors = FALSE), variables_used)
+if (!already_same) write.csv(variables_used, variables_file, row.names = FALSE)
+kable(variables_used, row.names = FALSE)
+pkgs <- c("haven", "dplyr", "ggplot2", "knitr", "rmarkdown")
+kable(data.frame(software = c("R", pkgs),
+                 version = c(R.version.string, vapply(pkgs, function(p) as.character(packageVersion(p)), ""))),
+      row.names = FALSE, caption = "Software used to render this report")
+```
